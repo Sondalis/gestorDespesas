@@ -1562,12 +1562,6 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       '<span class="readonly-info">' + esc(r.recebidoPor || r.nome || '—') + '</span>'
     );
 
-    const observacoesHtml = (r.status === 'pendente') ? (
-      '<textarea data-role="observacoesPendente" rows="2" placeholder="Notas sobre esta viagem">' + esc(r.observacoes || '') + '</textarea>'
-    ) : (
-      (r.observacoes ? '<span class="readonly-info" style="white-space:pre-wrap;">' + esc(r.observacoes) + '</span>' : '')
-    );
-
     const despesaEntregueCheckboxHtml = (r.status === 'pendente') ? '' : (
       '<label class="checkbox-field" style="margin:0;">' +
         '<input type="checkbox" class="check" data-role="faturaEntregue"' + (r.faturaEntregue ? ' checked' : '') + '>' +
@@ -1634,12 +1628,10 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
               '</div>' +
             '</div>' +
 
-            ((r.status === 'pendente' || r.observacoes) ? (
-              '<div style="margin-top: var(--sp-3);">' +
-                '<label>Observações</label>' +
-                observacoesHtml +
-              '</div>'
-            ) : '') +
+            '<div style="margin-top: var(--sp-3);">' +
+              '<label>Observações</label>' +
+              '<textarea data-role="observacoes" rows="2" placeholder="Notas sobre esta viagem">' + esc(r.observacoes || '') + '</textarea>' +
+            '</div>' +
 
             (despesaEntregueCheckboxHtml ? (
               '<div style="margin-top: var(--sp-3);">' + despesaEntregueCheckboxHtml + '</div>'
@@ -1908,7 +1900,7 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
         renderPendentes();
         return;
       }
-      else if (role === 'observacoesPendente') registo.observacoes = e.target.value;
+      else if (role === 'observacoes') registo.observacoes = e.target.value;
       else if (role === 'faturaEntregue') registo.faturaEntregue = e.target.checked;
       else if (role === 'faturaEntregueA') registo.faturaEntregueA = e.target.value;
       else if (role === 'dataEntregaFatura') registo.dataEntregaFatura = e.target.value;
