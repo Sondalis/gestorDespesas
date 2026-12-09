@@ -5,6 +5,8 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
 (function () {
   const RETENTION_DAYS = 60;
 
+  // CONTAS-INICIO
+  // Só funções puras até CONTAS-FIM (sem DOM nem Firebase): o teste-contas.mjs lê e executa este bloco.
   const MEALS = [
     { key: 'pa',  label: 'Pequeno-almoço' },
     { key: 'alm', label: 'Almoço' },
@@ -14,6 +16,7 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
   const DEFAULT_VALUES = {
     ajudante: { pa: 4,  alm: 15, jan: 17 },
     oficial:  { pa: 6,  alm: 17, jan: 18 },
+    dia:      { ajudante: 32, oficial: 36 },
   };
 
   const DEFAULT_OFICIAIS = [
@@ -98,24 +101,24 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
 
     if (totalDays === 1) {
       if (!incFimSemana && isWeekend(saidaData)) {
-        return [{ date: saidaData, kind: 'unico', meals: [], isWeekend: true }];
+        return [{ date: saidaData, kind: 'unico', meals: [], isWeekend: true, conta: false }];
       }
       const dep = departureDayMeals(saidaMin);
       const ret = returnDayMeals(regressoMin);
       const meals = MEALS.map((m) => m.key).filter((k) => dep.includes(k) && ret.includes(k));
-      return [{ date: saidaData, kind: 'unico', meals, isWeekend: isWeekend(saidaData) }];
+      return [{ date: saidaData, kind: 'unico', meals, isWeekend: isWeekend(saidaData), conta: true }];
     }
     const plan = [];
     for (let i = 0; i < totalDays; i++) {
       const date = addDays(saidaData, i);
       const we = isWeekend(date);
       if (!incFimSemana && we) {
-        plan.push({ date, kind: (i===0?'partida':(i===totalDays-1?'regresso':'intermedio')), meals: [], isWeekend: true });
+        plan.push({ date, kind: (i===0?'partida':(i===totalDays-1?'regresso':'intermedio')), meals: [], isWeekend: true, conta: false });
         continue;
       }
-      if (i === 0) plan.push({ date, kind: 'partida', meals: departureDayMeals(saidaMin), isWeekend: we });
-      else if (i === totalDays - 1) plan.push({ date, kind: 'regresso', meals: returnDayMeals(regressoMin), isWeekend: we });
-      else plan.push({ date, kind: 'intermedio', meals: intermediateDayMeals(), isWeekend: we });
+      if (i === 0) plan.push({ date, kind: 'partida', meals: departureDayMeals(saidaMin), isWeekend: we, conta: true });
+      else if (i === totalDays - 1) plan.push({ date, kind: 'regresso', meals: returnDayMeals(regressoMin), isWeekend: we, conta: true });
+      else plan.push({ date, kind: 'intermedio', meals: intermediateDayMeals(), isWeekend: we, conta: true });
     }
     return plan;
   }
@@ -141,6 +144,73 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
           arredondamento: arr };
   }
 
+  // Regra por dia (desde 2026-12): dias que contam × valor por dia, sem arredondar. Como na regra antiga,
+  // o valor final (totalGeral) é a base ajudante; o adicional oficial (totalDelta) fica à parte.
+  function computeTotalsDia(plan, valoresDia, tipo) {
+    const dias = plan.filter((d) => d.conta).length;
+    const totalBase = dias * valoresDia.ajudante;
+    const totalDelta = tipo === 'oficial' ? dias * (valoresDia.oficial - valoresDia.ajudante) : 0;
+    return { dias, totalBase, totalDelta, totalBruto: totalBase + totalDelta, totalGeral: totalBase, arredondamento: null };
+  }
+
+  function valoresDiaAtuais(values) {
+    return (values && values.dia) || DEFAULT_VALUES.dia;
+  }
+
+  function planoDoRegisto(r) {
+    return buildTripPlan(r.saidaData, r.saidaHora,
+      r.regressoEfetivoData || r.regressoData, r.regressoEfetivoHora || r.regressoHora, r.incFimSemana);
+  }
+
+  // Viagens com valoresDia usam a regra por dia com os seus próprios valores; as anteriores à mudança
+  // continuam nas refeições com os valores das Definições (ponytail: sai quando a limpeza dos 60 dias as levar).
+  function totaisDoPlano(r, plan, values) {
+    if (r.valoresDia) return computeTotalsDia(plan, r.valoresDia, r.tipo);
+    return computeTotals(plan, values && values.ajudante ? values : DEFAULT_VALUES, r.tipo);
+  }
+
+  // O único sítio onde uma viagem guardada é calculada.
+  function totaisDoRegisto(r, values) {
+    return totaisDoPlano(r, planoDoRegisto(r), values);
+  }
+
+  // Valor final ajustado: viagens antigas mantêm o ajuste manual que já tinham (as novas não têm).
+  function valorFinal(r, values) {
+    return totaisDoRegisto(r, values).totalGeral + (Number(r.ajuste) || 0);
+  }
+
+  const aCentimos = (n) => Math.round(n * 100) / 100;
+
+  // O Firebase apaga listas vazias e pode devolver uma lista como objeto: lê-se sempre com Object.values.
+  function totalFaturas(r) {
+    return aCentimos(Object.values(r.faturas || {}).reduce((s, v) => s + Number(v || 0), 0));
+  }
+
+  // Sobra = valor final ajustado − faturas entregues; negativa quando gastou mais do que recebeu.
+  function sobraDoRegisto(r, values) {
+    return aCentimos(valorFinal(r, values) - totalFaturas(r));
+  }
+
+  // Só há conta de sobra com a despesa entregue e pelo menos uma fatura inserida.
+  function temConta(r) {
+    return !!r.faturaEntregue && Object.values(r.faturas || {}).length > 0;
+  }
+
+  // Valor em euros escrito à mão («12,50» ou «12.50»), arredondado ao cêntimo; null se inválido ou ≤ 0.
+  function lerEuros(texto) {
+    const t = String(texto || '').trim();
+    if (!/^\d+([.,]\d+)?$/.test(t)) return null;
+    const n = aCentimos(Number(t.replace(',', '.')));
+    return n > 0 ? n : null;
+  }
+
+  // Definições: '' se os valores por dia servem; senão a mensagem a mostrar.
+  function erroValoresDia(dia) {
+    if (!(dia.ajudante > 0 && dia.oficial > 0)) return 'Os valores por dia têm de ser maiores que zero.';
+    if (dia.oficial < dia.ajudante) return 'O valor do Oficial não pode ser menor do que o do Ajudante.';
+    return '';
+  }
+
   function recalcRegistoTotals(registos, values) {
     if (!Array.isArray(registos)) return;
     registos.forEach(r => {
@@ -155,21 +225,13 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
         r.incFimSemana
       );
       const aj = Number(r.ajuste) || 0;
-      r.totalOriginal = computeTotals(planInicial, values, r.tipo).totalGeral + aj;
-      const p = buildTripPlan(r.saidaData, r.saidaHora, r.regressoEfetivoData || r.regressoData, r.regressoEfetivoHora || r.regressoHora, r.incFimSemana);
-      const totals = computeTotals(p, values, r.tipo);
-      r.totalGeral = totals.totalGeral + aj;
+      r.totalOriginal = totaisDoPlano(r, planInicial, values).totalGeral + aj;
+      r.totalGeral = valorFinal(r, values);
       r.valorAjuste = r.totalGeral - r.totalOriginal;
     });
   }
+  // CONTAS-FIM
   window.recalcRegistoTotals = recalcRegistoTotals;
-
-  function clampAjuste(v) {
-    const n = Math.trunc(Number(v) || 0);
-    if (n > 5) return 5;
-    if (n < -5) return -5;
-    return n;
-  }
 
   function expurgarRegistosExpirados(registos) {
     if (!registos || !Array.isArray(registos)) return [];
@@ -324,6 +386,12 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
     const [y, m, d] = iso.split('-').map(Number);
     return dateFmt.format(new Date(Date.UTC(y, m - 1, d, 12)));
   }
+  function diasVezes(dias, valor) {
+    return dias + (dias === 1 ? ' dia × ' : ' dias × ') + eur.format(valor);
+  }
+  function chipDia(day) {
+    return day.conta ? '<span class="chip on">conta</span>' : '<span class="chip none">fim de semana</span>';
+  }
   function getMonthKey(dateISO) {
     if (!dateISO) return 'Outros';
     return dateISO.slice(0, 7);
@@ -369,8 +437,6 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
     const t = todayISO();
     $('#saidaData').value = t;
     $('#regressoData').value = t;
-    $('#saidaHora').value = '06:00';
-    $('#regressoHora').value = '19:00';
     if ($('#entreguePorSelect')) $('#entreguePorSelect').value = 'Pendente';
     if ($('#dataEntregaDinheiro')) $('#dataEntregaDinheiro').value = t;
   }
@@ -455,23 +521,6 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
 
     bindHint('#nomeAjudante', '#ajudanteHint');
     bindHint('#ajudanteAssoc', '#ajudanteAssocHint');
-
-    $('#resultado').addEventListener('click', (e) => {
-      const chipBtn = e.target.closest('.chip-btn');
-      if (chipBtn && ui.ultimoCalculo) {
-        const dayIdx = parseInt(chipBtn.dataset.dayIdx, 10);
-        const mealKey = chipBtn.dataset.meal;
-        const dayPlan = ui.ultimoCalculo.plan[dayIdx];
-        if (dayPlan.meals.includes(mealKey)) {
-          dayPlan.meals = dayPlan.meals.filter(m => m !== mealKey);
-        } else {
-          dayPlan.meals.push(mealKey);
-        }
-        ui.ultimoCalculo.totals = computeTotals(ui.ultimoCalculo.plan, store.state.values, ui.ultimoCalculo.form.tipo);
-        renderResultado();
-        return;
-      }
-    });
   }
 
   function readForm() {
@@ -482,9 +531,7 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       obra: $('#obra').value.trim(),
       ajudanteAssoc: ui.tipo === 'oficial' ? $('#ajudanteAssoc').value.trim() : '',
       saidaData: $('#saidaData').value,
-      saidaHora: $('#saidaHora').value,
       regressoData: $('#regressoData').value,
-      regressoHora: $('#regressoHora').value,
       entreguePor: $('#entreguePorSelect').value,
       elaboradoPor: elaboradoPorValor(),
       dataEntregaDinheiro: $('#dataEntregaDinheiro').value,
@@ -501,12 +548,10 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
   function validate(f) {
     const errors = [];
     if (!f.nome) errors.push(f.tipo === 'oficial' ? 'Selecione um oficial.' : 'Escreva o nome do ajudante.');
-    if (!f.saidaData || !f.saidaHora) errors.push('Preencha a data e hora de saída.');
-    if (!f.regressoData || !f.regressoHora) errors.push('Preencha a data e hora de regresso.');
-    if (f.saidaData && f.regressoData) {
-      const saida = f.saidaData + 'T' + (f.saidaHora || '00:00');
-      const regresso = f.regressoData + 'T' + (f.regressoHora || '00:00');
-      if (regresso < saida) errors.push('O regresso não pode ser anterior à saída.');
+    if (!f.saidaData) errors.push('Preencha a data de saída.');
+    if (!f.regressoData) errors.push('Preencha a data de regresso.');
+    if (f.saidaData && f.regressoData && f.regressoData < f.saidaData) {
+      errors.push('O regresso não pode ser anterior à saída.');
     }
     if (f.dataEntregaDinheiro && f.dataEntregaDinheiro > todayISO()) {
       errors.push('A data da entrega do dinheiro não pode ser no futuro.');
@@ -524,52 +569,40 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
         errors.map(esc).join('<br>') + '</div></div>';
       return;
     }
-    const plan = buildTripPlan(f.saidaData, f.saidaHora, f.regressoData, f.regressoHora, f.incFimSemana);
-    const totals = computeTotals(plan, store.state.values, f.tipo);
-    ui.ultimoCalculo = { form: f, plan, totals };
+    const valoresDia = valoresDiaAtuais(store.state.values);
+    const plan = buildTripPlan(f.saidaData, '', f.regressoData, '', f.incFimSemana);
+    const totals = totaisDoPlano({ tipo: f.tipo, valoresDia }, plan, store.state.values);
+    ui.ultimoCalculo = { form: f, plan, totals, valoresDia };
     renderResultado();
   }
 
   function renderResultado() {
-    const { form, plan, totals } = ui.ultimoCalculo;
-    const rows = plan.map((day, dIdx) => {
-      const chips = MEALS.map((m) => {
-        const on = day.meals.includes(m.key);
-        return '<button type="button" class="chip chip-btn' + (on ? ' on' : '') + '" data-day-idx="' + dIdx + '" data-meal="' + m.key + '">' + m.label + '</button>';
-      }).join('');
-      const none = day.meals.length === 0 ? '<span class="chip none">' + (day.isWeekend ? 'fim de semana' : 'sem refeições') + '</span>' : '';
-      return (
-        '<div class="day-row' + (day.isWeekend ? ' weekend' : '') + '">' +
-          '<div class="day-label">' +
-            '<span class="day-date">' + esc(fmtDate(day.date)) + '</span>' +
-            '<span class="day-kind">' + KIND_LABEL[day.kind] + '</span>' +
-          '</div>' +
-          '<div class="meals">' + chips + none + '</div>' +
-        '</div>'
-      );
-    }).join('');
+    const { form, plan, totals, valoresDia } = ui.ultimoCalculo;
+    const rows = plan.map((day) => (
+      '<div class="day-row' + (day.isWeekend ? ' weekend' : '') + '">' +
+        '<div class="day-label">' +
+          '<span class="day-date">' + esc(fmtDate(day.date)) + '</span>' +
+          '<span class="day-kind">' + KIND_LABEL[day.kind] + '</span>' +
+        '</div>' +
+        '<div class="meals">' + chipDia(day) + '</div>' +
+      '</div>'
+    )).join('');
 
     const badge = form.tipo === 'oficial'
-      ? '<div class="badge-oficial money">+ ' + eur.format(totals.totalDelta) + ' Adicional Oficial</div>'
+      ? '<div class="badge-oficial money">+ ' + eur.format(totals.totalDelta) + ' Adicional Oficial (' +
+        diasVezes(totals.dias, valoresDia.oficial - valoresDia.ajudante) + ')</div>'
       : '';
 
     const meta = subMeta(form.obra, form.ajudanteAssoc);
 
-    const arr = totals.arredondamento || getArredondamento(totals.totalBase);
-    const diffSign = arr.diff > 0 ? '+' : '';
-
     $('#resultado').innerHTML =
       '<div class="card">' +
-        esc(form.nome) + '</h2>' +
+        '<h2>' + esc(form.nome) + '</h2>' +
         (meta ? '<div class="calc-meta">' + meta + '</div>' : '') +
         '<div class="totals">' +
           '<div class="total-base">' +
-            '<span class="k">Base (Ajudante)</span>' +
+            '<span class="k">Base (Ajudante) · ' + diasVezes(totals.dias, valoresDia.ajudante) + '</span>' +
             '<span class="v money">' + eur.format(totals.totalBase) + '</span>' +
-          '</div>' +
-          '<div class="total-base">' +
-            '<span class="k">Arredondamento</span>' +
-            '<span class="v money">' + diffSign + arr.diff + '€</span>' +
           '</div>' +
           '<div class="grand">' +
             '<span class="k">Total a entregar</span><br>' +
@@ -607,7 +640,7 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
   function onGuardarRegisto() {
     onCalcular();
     if (!ui.ultimoCalculo) return;
-    const { form, totals } = ui.ultimoCalculo;
+    const { form, totals, valoresDia } = ui.ultimoCalculo;
 
     if (!form.elaboradoPor) {
       $('#resultado').innerHTML =
@@ -616,7 +649,7 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       return;
     }
 
-    const conflito = findOverlappingRegisto(form.nome, form.saidaData, form.saidaHora, form.regressoData, form.regressoHora, null);
+    const conflito = findOverlappingRegisto(form.nome, form.saidaData, '', form.regressoData, '', null);
     if (conflito) {
       const inicio = fmtDate(conflito.saidaData) + ' ' + (conflito.saidaHora || '');
       const fim = fmtDate(conflito.regressoEfetivoData || conflito.regressoData) + ' ' + (conflito.regressoEfetivoHora || conflito.regressoHora || '');
@@ -638,18 +671,15 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       nome: form.nome,
       obra: form.obra,
       ajudanteAssoc: form.ajudanteAssoc,
+      // Regra por dia: só datas (sem *Hora — o Firebase recusa undefined) e os valores por dia desta viagem.
       saidaData: form.saidaData,
-      saidaHora: form.saidaHora,
       saidaDataInicial: form.saidaData,
-      saidaHoraInicial: form.saidaHora,
       regressoData: form.regressoData,
-      regressoHora: form.regressoHora,
       regressoDataInicial: form.regressoData,
-      regressoHoraInicial: form.regressoHora,
       incFimSemana: form.incFimSemana,
+      valoresDia: clone(valoresDia),
 
       regressoEfetivoData: form.regressoData,
-      regressoEfetivoHora: form.regressoHora,
 
       totalOriginal: totals.totalGeral,
       totalGeral: totals.totalGeral,
@@ -699,11 +729,9 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       const selectEntregue = rec.querySelector('[data-role="entreguePorSelectPendente"]');
       const inputRecebido = rec.querySelector('[data-role="recebidoPorPendente"]');
       const inputData = rec.querySelector('[data-role="dataEntregaDinheiroPendente"]');
-      const inputAjuste = rec.querySelector('[data-role="ajustePendente"]');
       if (selectEntregue) registo.entreguePor = selectEntregue.value;
       if (inputRecebido) registo.recebidoPor = inputRecebido.value.trim();
       if (inputData) registo.dataEntregaDinheiro = inputData.value;
-      if (inputAjuste) registo.ajuste = clampAjuste(parseFloat(inputAjuste.value));
     });
     store.save();
   }
@@ -723,10 +751,13 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       const entreguePor = (r.entreguePor && r.entreguePor !== 'Pendente') ? r.entreguePor : '—';
       const recebidoPor = r.recebidoPor || r.nome || '';
 
-      const plan = buildTripPlan(r.saidaData, r.saidaHora, r.regressoEfetivoData || r.regressoData, r.regressoEfetivoHora || r.regressoHora, r.incFimSemana);
       // Recibo assinado pelo trabalhador: mostra sempre o valor de ajudante,
       // mesmo quando o registo é de oficial (o adicional oficial é entregue à parte).
-      const valorTotal = computeTotals(plan, store.state.values, 'ajudante').totalGeral + (Number(r.ajuste) || 0);
+      // Viagens novas: os dias vão na linha do Valor («3 dias × 32,00 € = 96,00 €»), sem linha a mais.
+      const valorTotal = valorFinal(r, store.state.values);
+      const diasConta = r.valoresDia
+        ? '<span class="dias">' + esc(diasVezes(totaisDoRegisto(r, store.state.values).dias, r.valoresDia.ajudante)) + ' = </span>'
+        : '';
 
       return (
         '<div class="mini">' +
@@ -741,7 +772,7 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
             '<div class="mini-row"><span>Entregue por</span><span>' + esc(entreguePor) + '</span></div>' +
             '<div class="mini-row"><span>Elaborado por</span><span>' + esc(r.elaboradoPor || '—') + '</span></div>' +
           '</div>' +
-          '<div class="mini-valor"><span>Valor</span><span class="v">' + esc(eur.format(valorTotal)) + '</span></div>' +
+          '<div class="mini-valor"><span>Valor</span><span class="v">' + diasConta + esc(eur.format(valorTotal)) + '</span></div>' +
           '<div class="mini-obs">' +
             '<div class="mini-obs-label">Observações</div>' +
             '<div class="mini-obs-txt">' + esc(r.observacoes || '') + '</div>' +
@@ -769,18 +800,18 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       '  .mini { border: 1px solid #17211f; border-radius: 3px; padding: 3mm 3.5mm; display: flex; flex-direction: column; page-break-inside: avoid; overflow: hidden; }' +
       '  .mini-head { display: flex; justify-content: space-between; align-items: baseline; gap: 2mm; border-bottom: 1px solid #0f4c4a; padding-bottom: 1.5mm; }' +
       '  .mini-nome { font-size: 10px; font-weight: 700; line-height: 1.2; color: #0a3634; }' +
-      '  .mini-obra { font-size: 8px; color: #4a5854; margin-top: 1mm; }' +
+      '  .mini-obra { font-size: 8px; color: #4a5854; margin-top: 1mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }' +
       '  .mini-rows { margin-top: 1.5mm; }' +
-      '  .mini-row { display: flex; justify-content: space-between; font-size: 8.5px; padding: 0.6mm 0; border-bottom: 1px dotted #c3cabf; }' +
+      '  .mini-row { display: flex; justify-content: space-between; font-size: 8.5px; line-height: 1.2; padding: 0.35mm 0; border-bottom: 1px dotted #c3cabf; }' +
       '  .mini-row span:first-child { color: #4a5854; }' +
       '  .mini-row span:last-child { font-weight: 600; }' +
       '  .mini-valor { margin-top: 1.5mm; display: flex; justify-content: space-between; align-items: center; background: #e3edeb; padding: 1.2mm 2mm; border-radius: 2px; }' +
       '  .mini-valor span:first-child { font-size: 8px; text-transform: uppercase; letter-spacing: .06em; color: #0a3634; font-weight: 700; }' +
       '  .mini-valor .v { font-family: "Consolas", monospace; font-size: 12px; font-weight: 700; color: #0a3634; }' +
-      '  .mini-obs { margin-top: 1.5mm; flex: 1 1 auto; min-height: 9mm; overflow: hidden; }' +
+      '  .mini-obs { margin-top: 1.5mm; flex: 1 1 auto; min-height: 6mm; overflow: hidden; }' +
       '  .mini-obs-label { font-size: 7px; text-transform: uppercase; letter-spacing: .08em; color: #8a958f; }' +
       '  .mini-obs-txt { font-size: 8px; color: #17211f; white-space: pre-wrap; line-height: 1.25; }' +
-      '  .mini-sig { margin-top: 6mm; padding-top: 1mm; border-top: 1px solid #17211f; font-size: 7.5px; color: #8a958f; text-align: center; }' +
+      '  .mini-sig { flex-shrink: 0; margin-top: 5mm; padding-top: 1mm; border-top: 1px solid #17211f; font-size: 7.5px; color: #8a958f; text-align: center; }' +
       '  @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }' +
       '</style></head><body>' +
       paginas.join('') +
@@ -806,9 +837,9 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
 
     const linhas = elegiveis.map(r => {
       const dataRegresso = r.regressoEfetivoData || r.regressoData;
-      const plan = buildTripPlan(r.saidaData, r.saidaHora, dataRegresso, r.regressoEfetivoHora || r.regressoHora, r.incFimSemana);
-      const totalDelta = computeTotals(plan, store.state.values, r.tipo).totalDelta;
-      return { r, dataRegresso, totalDelta };
+      const t = totaisDoRegisto(r, store.state.values);
+      const diasLabel = r.valoresDia ? diasVezes(t.dias, r.valoresDia.oficial - r.valoresDia.ajudante) : '';
+      return { r, dataRegresso, totalDelta: t.totalDelta, diasLabel };
     }).filter(x => x.totalDelta > 0);
 
     if (!linhas.length) {
@@ -838,7 +869,8 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       const linhasHtml = g.linhas.map((l, i) => (
         '<tr>' +
           '<td class="idx">Viagem ' + (i + 1) + '</td>' +
-          '<td>' + esc(fmtDate(l.r.saidaData)) + ' → ' + esc(fmtDate(l.dataRegresso)) + '</td>' +
+          '<td>' + esc(fmtDate(l.r.saidaData)) + ' → ' + esc(fmtDate(l.dataRegresso)) +
+            (l.diasLabel ? ' · ' + esc(l.diasLabel) : '') + '</td>' +
           '<td class="n">+ ' + esc(eur.format(l.totalDelta)) + '</td>' +
         '</tr>'
       )).join('');
@@ -911,8 +943,7 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
 
     const linhas = ordenados.map((r) => {
       const dataRegresso = r.regressoEfetivoData || r.regressoData;
-      const plan = buildTripPlan(r.saidaData, r.saidaHora, dataRegresso, r.regressoEfetivoHora || r.regressoHora, r.incFimSemana);
-      const total = computeTotals(plan, store.state.values, 'ajudante').totalGeral + (Number(r.ajuste) || 0);
+      const total = valorFinal(r, store.state.values);
       return (
         '<label class="sel-row" data-elab="' + esc(r.elaboradoPor || '') + '">' +
           '<input type="checkbox" data-rid="' + r.id + '" checked>' +
@@ -965,10 +996,7 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
     const gruposHtml = Object.values(grupos).map(g => {
       const linhas = g.viagens.map(r => {
         const dataRegresso = r.regressoEfetivoData || r.regressoData;
-        const total = computeTotals(
-          buildTripPlan(r.saidaData, r.saidaHora, dataRegresso, r.regressoEfetivoHora || r.regressoHora, r.incFimSemana),
-          store.state.values, 'ajudante'
-        ).totalGeral + (Number(r.ajuste) || 0);
+        const total = valorFinal(r, store.state.values);
         const estado = r.concluido ? 'Concluída' : (r.faturaEntregue ? 'Despesa entregue' : 'Por entregar');
         return (
           '<label class="sel-row" data-elab="' + esc(r.elaboradoPor || '') + '">' +
@@ -1032,8 +1060,7 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
     const corpo = Object.keys(meses).sort().reverse().map((mKey) => {
       const linhas = meses[mKey].map((r) => {
         const dataRegresso = r.regressoEfetivoData || r.regressoData;
-        const plan = buildTripPlan(r.saidaData, r.saidaHora, dataRegresso, r.regressoEfetivoHora || r.regressoHora, r.incFimSemana);
-        const total = computeTotals(plan, store.state.values, r.tipo).totalGeral + (Number(r.ajuste) || 0);
+        const total = valorFinal(r, store.state.values);
         const estado = r.concluido ? 'Concluída' : (r.faturaEntregue ? 'Despesa entregue' : 'Por entregar');
         return (
           '<label class="sel-row">' +
@@ -1196,12 +1223,12 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
     const linhas = lista.map((r) => {
       const dataRegresso = r.regressoEfetivoData || r.regressoData;
       const horaRegresso = r.regressoEfetivoHora || r.regressoHora;
-      const plan = buildTripPlan(r.saidaData, r.saidaHora, dataRegresso, horaRegresso, r.incFimSemana);
-      const t = computeTotals(plan, store.state.values, r.tipo);
-      const ajuste = Number(r.ajuste) || 0;
-      const totalGeralAjustado = t.totalGeral + ajuste;
-      const dias = plan.length;
-      const diasComRefeicoes = plan.filter(d => d.meals.length).length;
+      const plan = planoDoRegisto(r);
+      const t = totaisDoPlano(r, plan, store.state.values);
+      const totalGeralAjustado = valorFinal(r, store.state.values);
+      const diasSub = r.valoresDia
+        ? diasVezes(t.dias, r.valoresDia.ajudante)
+        : plan.filter(d => d.meals.length).length + ' c/ ref.';
       const iniciais = datasIniciais(r, dataRegresso, horaRegresso);
       const diferenca = diferencaAjustada(totalGeralAjustado, r.totalOriginal, iniciais.alteradas);
 
@@ -1220,6 +1247,12 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       if (r.faturaEntregueA) detalhes.push('Despesa entregue a: ' + esc(r.faturaEntregueA));
       detalhes.push('Adiantado: ' + esc(eur.format(r.totalOriginal)));
       detalhes.push((diferenca < 0 ? 'Devolveu: ' : 'A pagar: ') + esc(eur.format(Math.abs(diferenca))));
+      if (temConta(r)) {
+        detalhes.push('Total faturas: ' + esc(eur.format(totalFaturas(r))));
+        detalhes.push('Sobra: ' + esc(eur.format(sobraDoRegisto(r, store.state.values))));
+      } else {
+        detalhes.push('Sobra: — (sem faturas)');
+      }
 
       const colSpan = temOficial ? 6 : 5;
 
@@ -1227,7 +1260,7 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
         '<tr class="linha">' +
           '<td>' + esc(fmtDate(r.saidaData)) + ' ' + esc(r.saidaHora || '') + '<br>' +
               '<span class="ate">até</span> ' + esc(fmtDate(dataRegresso)) + ' ' + esc(horaRegresso || '') + '</td>' +
-          '<td class="c">' + dias + '<br><span class="ate">' + diasComRefeicoes + ' c/ ref.</span></td>' +
+          '<td class="c">' + plan.length + '<br><span class="ate">' + esc(diasSub) + '</span></td>' +
           '<td class="n">' + esc(eur.format(t.totalBase)) + '</td>' +
           (temOficial ? '<td class="n">' + esc(eur.format(t.totalDelta)) + '</td>' : '') +
           '<td class="n forte">' + esc(eur.format(totalGeralAjustado)) + '</td>' +
@@ -1317,6 +1350,12 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
         .map(el => el.dataset.user)
     );
 
+    // Valor de fatura escrito e ainda não adicionado: sobrevive ao re-render (senão perdia-se em silêncio
+    // e o «Terminar Processo» deixava de o apanhar).
+    const faturasPorAdicionar = Array.from(document.querySelectorAll('.rec[data-rid] [data-role="novaFatura"]'))
+      .filter((inp) => inp.value.trim())
+      .map((inp) => [inp.closest('.rec[data-rid]').dataset.rid, inp.value]);
+
     if(ui.fecharGrupoNome) {
       abertos.delete(ui.fecharGrupoNome.toUpperCase());
       ui.fecharGrupoNome = null;
@@ -1351,15 +1390,17 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       $('#registosNaoAtivos').innerHTML = '';
     }
 
+    for (const [rid, valor] of faturasPorAdicionar) {
+      const inp = document.querySelector('.rec[data-rid="' + rid + '"] [data-role="novaFatura"]');
+      if (inp) inp.value = valor;
+    }
+
     wireRegistos();
   }
 
   function renderGroupedList(list, abertos = new Set()) {
     for (const r of list) {
-      const dataRegresso = r.regressoEfetivoData || r.regressoData;
-      const horaRegresso = r.regressoEfetivoHora || r.regressoHora;
-      const plan = buildTripPlan(r.saidaData, r.saidaHora, dataRegresso, horaRegresso, r.incFimSemana);
-      r.totalGeral = computeTotals(plan, store.state.values, r.tipo).totalGeral + (Number(r.ajuste) || 0);
+      r.totalGeral = valorFinal(r, store.state.values);
     }
 
     const userGroups = {};
@@ -1390,23 +1431,27 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
           .sort((a, b) => b.localeCompare(a))
           .map((mKey) => {
             const mList = monthGroups[mKey];
-            let mBase = 0, mDelta = 0, totalComArredondamento = 0;
+            let mBase = 0, mDelta = 0, totalComArredondamento = 0, mSobras = 0, comConta = false;
             for (const r of mList) {
-              const plan = buildTripPlan(r.saidaData, r.saidaHora, r.regressoEfetivoData || r.regressoData, r.regressoEfetivoHora || r.regressoHora, r.incFimSemana);
-              const t = computeTotals(plan, store.state.values, r.tipo);
+              const t = totaisDoRegisto(r, store.state.values);
               mBase += t.totalBase;
               mDelta += t.totalDelta;
-              totalComArredondamento += t.totalGeral + (Number(r.ajuste) || 0);
+              totalComArredondamento += valorFinal(r, store.state.values);
+              if (temConta(r)) {
+                mSobras += sobraDoRegisto(r, store.state.values);
+                comConta = true;
+              }
             }
             const cards = mList.map(recCard).join('');
             const deltaBadge = mDelta > 0 ? ' | <span style="color: var(--copper); font-weight: 700;">Extra Oficial: +' + eur.format(mDelta) + '</span>' : '';
+            const sobrasTxt = comConta ? ' | Sobras: ' + eur.format(aCentimos(mSobras)) : '';
 
             return (
               '<details class="month-group" open>' +
                 '<summary class="month-summary">' +
                   '<span>' + esc(getMonthLabel(mKey)) + '</span>' +
                   '<span class="month-right">' +
-                    '<span class="money">Base: ' + eur.format(mBase) + deltaBadge + ' | Total: ' + eur.format(totalComArredondamento) + '</span>' +
+                    '<span class="money">Base: ' + eur.format(mBase) + deltaBadge + ' | Total: ' + eur.format(totalComArredondamento) + sobrasTxt + '</span>' +
                     '<button class="btn ghost small btn-print-mes" data-role="imprimir-mes"' +
                       ' data-nome="' + esc(g.nome) + '"' +
                       ' data-rids="' + mList.map(x => x.id).join(',') + '"' +
@@ -1440,20 +1485,21 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
     const dataRegressoAtual = r.regressoEfetivoData || r.regressoData;
     const horaRegressoAtual = r.regressoEfetivoHora || r.regressoHora;
 
-    const planEfetivo = buildTripPlan(r.saidaData, r.saidaHora, dataRegressoAtual, horaRegressoAtual, r.incFimSemana);
-    const totalsEfetivos = computeTotals(planEfetivo, store.state.values, r.tipo);
+    const totalsEfetivos = totaisDoRegisto(r, store.state.values);
 
     const ajuste = Number(r.ajuste) || 0;
-    r.totalGeral = totalsEfetivos.totalGeral + ajuste;
+    r.totalGeral = valorFinal(r, store.state.values);
     const iniciais = datasIniciais(r, dataRegressoAtual, horaRegressoAtual);
     const diferenca = diferencaAjustada(r.totalGeral, r.totalOriginal, iniciais.alteradas);
     r.valorAjuste = diferenca;
 
-    const arrEfetivo = totalsEfetivos.arredondamento || getArredondamento(totalsEfetivos.totalBase);
-    const diffSign = arrEfetivo.diff > 0 ? '+' : '';
+    const arrEfetivo = totalsEfetivos.arredondamento; // só nas viagens antigas (regra das refeições)
 
     const adicionalOficialRef = (r.tipo === 'oficial' && totalsEfetivos.totalDelta > 0)
       ? '<span class="adic-oficial-ref">+ ' + eur.format(totalsEfetivos.totalDelta) + ' Adic. Oficial</span>'
+      : '';
+    const sobraHtml = temConta(r)
+      ? '<span class="money">Sobra: ' + eur.format(sobraDoRegisto(r, store.state.values)) + '</span>'
       : '';
 
     if (r.concluido) {
@@ -1468,6 +1514,7 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
           '<div style="display: flex; align-items: center; gap: var(--sp-4);">' +
             '<span class="money" style="font-size: 15px; font-weight: 700; color: var(--petrol-deep);">' + eur.format(r.totalGeral) + '</span>' +
             adicionalOficialRef +
+            sobraHtml +
             '<button class="btn danger small" data-role="apagar-registo">Apagar</button>' +
           '</div>' +
         '</div>'
@@ -1484,27 +1531,24 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
 
     const valorFinalDisplay = eur.format(r.totalGeral) + adicionalOficialRef;
 
-    const ajusteInt = Math.trunc(ajuste);
-    const ajusteManualRow = (r.status === 'pendente')
-      ? '<div class="adjust-row"><span>Ajuste manual (±5€):</span>' +
-          '<span class="ajuste-cell">' +
-            '<input type="number" class="ajuste-input" data-role="ajustePendente" min="-5" max="5" step="1" value="' + ajusteInt + '" inputmode="numeric">' +
-            '<span class="ajuste-suffix">€</span>' +
-          '</span>' +
-        '</div>'
-      : (ajusteInt !== 0
-          ? '<div class="adjust-row"><span>Ajuste manual:</span><span class="money">' + (ajusteInt > 0 ? '+ ' : '- ') + eur.format(Math.abs(ajusteInt)) + '</span></div>'
-          : ''
-        );
+    // O ajuste manual já não existe: só as viagens antigas que o tinham guardado o mostram (só leitura).
+    const ajusteManualRow = ajuste !== 0
+      ? '<div class="adjust-row"><span>Ajuste manual:</span><span class="money">' + (ajuste > 0 ? '+ ' : '- ') + eur.format(Math.abs(ajuste)) + '</span></div>'
+      : '';
+    const diasBase = r.valoresDia ? ' · ' + diasVezes(totalsEfetivos.dias, r.valoresDia.ajudante) : '';
+    const diasOficial = r.valoresDia ? ' · ' + diasVezes(totalsEfetivos.dias, r.valoresDia.oficial - r.valoresDia.ajudante) : '';
 
     const adjustHtml =
       '<div class="adjust-metrics">' +
-        '<div class="adjust-row"><span>Valor Base (Ajudante):</span><span class="money">' + eur.format(totalsEfetivos.totalBase) + '</span></div>' +
+        '<div class="adjust-row"><span>Valor Base (Ajudante)' + diasBase + ':</span><span class="money">' + eur.format(totalsEfetivos.totalBase) + '</span></div>' +
         (r.tipo === 'oficial'
-          ? '<div class="adjust-row" style="color: var(--copper); font-weight: 600;"><span>Adicional Oficial (referência):</span><span class="money">+ ' + eur.format(totalsEfetivos.totalDelta) + '</span></div>'
+          ? '<div class="adjust-row" style="color: var(--copper); font-weight: 600;"><span>Adicional Oficial (referência)' + diasOficial + ':</span><span class="money">+ ' + eur.format(totalsEfetivos.totalDelta) + '</span></div>'
           : ''
         ) +
-        '<div class="adjust-row"><span>Valor do Arredondamento (' + arrEfetivo.original + '€ → ' + arrEfetivo.arredondado + '€):</span><span class="money">' + diffSign + arrEfetivo.diff + '€</span></div>' +
+        (arrEfetivo
+          ? '<div class="adjust-row"><span>Valor do Arredondamento (' + arrEfetivo.original + '€ → ' + arrEfetivo.arredondado + '€):</span><span class="money">' + (arrEfetivo.diff > 0 ? '+' : '') + arrEfetivo.diff + '€</span></div>'
+          : ''
+        ) +
         ajusteManualRow +
         '<div class="adjust-row"><span>Valor Entregue (Adiantado):</span><span class="money">' + eur.format(r.totalOriginal) + '</span></div>' +
         '<div class="adjust-row"><span>' + labelAjuste + '</span><span class="money ' + valorAjusteClass + '">' + eur.format(Math.abs(diferenca)) + '</span></div>' +
@@ -1585,25 +1629,19 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
           '</div>' +
 
           '<div class="adjust-box" style="margin-top:0;">' +
-            '<h4>Período de Viagem &amp; Ajuste</h4>' +
+            '<h4>Período de Viagem</h4>' +
             '<label class="checkbox-field" style="margin-bottom:var(--sp-3);">' +
               '<input type="checkbox" class="check" data-role="incFimSemana"' + (r.incFimSemana ? ' checked' : '') + '>' +
-              '<span>Incluir fins de semana no ajuste</span>' +
+              '<span>Incluir fins de semana</span>' +
             '</label>' +
             '<div class="grid-2">' +
               '<div>' +
-                '<label>Data e Hora de Partida</label>' +
-                '<div class="datetime">' +
-                  '<input type="date" data-role="saidaData" value="' + esc(r.saidaData) + '">' +
-                  '<input type="time" data-role="saidaHora" value="' + esc(r.saidaHora) + '">' +
-                '</div>' +
+                '<label>Data de Partida</label>' +
+                '<input type="date" data-role="saidaData" value="' + esc(r.saidaData) + '">' +
               '</div>' +
               '<div>' +
-                '<label>Data e Hora de Regresso Efetiva</label>' +
-                '<div class="datetime">' +
-                  '<input type="date" data-role="regressoEfetivoData" value="' + esc(r.regressoEfetivoData || r.regressoData) + '">' +
-                  '<input type="time" data-role="regressoEfetivoHora" value="' + esc(r.regressoEfetivoHora || r.regressoHora) + '">' +
-                '</div>' +
+                '<label>Data de Regresso Efetiva</label>' +
+                '<input type="date" data-role="regressoEfetivoData" value="' + esc(r.regressoEfetivoData || r.regressoData) + '">' +
               '</div>' +
             '</div>' +
             '<div style="margin-top: var(--sp-3); display: flex; justify-content: flex-end;">' +
@@ -1648,6 +1686,19 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
                     '<label>Data de Entrega da Despesa</label>' +
                     '<input type="date" data-role="dataEntregaFatura" value="' + esc(r.dataEntregaFatura) + '">' +
                   '</div>' +
+                '</div>' +
+                '<div class="adjust-metrics">' +
+                  '<label>Faturas</label>' +
+                  Object.values(r.faturas || {}).map((v, i) => (
+                    '<div class="adjust-row"><span class="money">' + eur.format(v) + '</span>' +
+                    '<button type="button" class="btn ghost small" data-role="remover-fatura" data-idx="' + i + '">Remover</button></div>'
+                  )).join('') +
+                  '<div style="display:flex; gap:var(--sp-2);">' +
+                    '<input type="text" inputmode="decimal" autocomplete="off" data-role="novaFatura" placeholder="Valor da fatura (€), ex.: 12,50">' +
+                    '<button type="button" class="btn accent small" data-role="adicionar-fatura">Adicionar</button>' +
+                  '</div>' +
+                  '<div class="adjust-row"><span>Total faturas:</span><span class="money">' + eur.format(totalFaturas(r)) + '</span></div>' +
+                  '<div class="adjust-row highlight"><span>Sobra:</span><span class="money">' + (temConta(r) ? eur.format(sobraDoRegisto(r, store.state.values)) : '— (sem faturas)') + '</span></div>' +
                 '</div>' +
               '</div>'
             ) : '') +
@@ -1707,12 +1758,12 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
     const dataRegresso = r.regressoEfetivoData || r.regressoData;
     const horaRegresso = r.regressoEfetivoHora || r.regressoHora;
 
-    const plan = buildTripPlan(r.saidaData, r.saidaHora, dataRegresso, horaRegresso, r.incFimSemana);
-    const totals = computeTotals(plan, store.state.values, r.tipo);
+    const plan = planoDoRegisto(r);
+    const totals = totaisDoPlano(r, plan, store.state.values);
     const ajusteDet = Number(r.ajuste) || 0;
-    const totalGeralAjustadoDet = totals.totalGeral + ajusteDet;
-    const arr = totals.arredondamento || getArredondamento(totals.totalBase);
-    const diffSign = arr.diff > 0 ? '+' : '';
+    const totalGeralAjustadoDet = valorFinal(r, store.state.values);
+    const arr = totals.arredondamento; // só nas viagens antigas (regra das refeições)
+    const hora = (h) => h ? ' &middot; ' + esc(h) : '';
 
     const iniciais = datasIniciais(r, dataRegresso, horaRegresso);
     const diferenca = diferencaAjustada(totalGeralAjustadoDet, r.totalOriginal, iniciais.alteradas);
@@ -1721,8 +1772,8 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
     const periodoHtml =
       '<div class="det-block">' +
         '<h4>Período da viagem</h4>' +
-        detRow('Partida', esc(fmtDate(r.saidaData)) + ' &middot; ' + esc(r.saidaHora || '—')) +
-        detRow('Regresso efetivo', esc(fmtDate(dataRegresso)) + ' &middot; ' + esc(horaRegresso || '—')) +
+        detRow('Partida', esc(fmtDate(r.saidaData)) + hora(r.saidaHora)) +
+        detRow('Regresso efetivo', esc(fmtDate(dataRegresso)) + hora(horaRegresso)) +
         (iniciais.alteradas
           ? detRow('Previsto inicialmente',
               esc(fmtDate(iniciais.saida)) + ' ' + esc(iniciais.horaSaida || '') + ' → ' +
@@ -1731,12 +1782,12 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
         detRow('Fins de semana incluídos', r.incFimSemana ? 'Sim' : 'Não') +
       '</div>';
 
-    /* --- Refeições por dia --- */
+    /* --- Dias (regra por dia) ou refeições por dia (viagens antigas) --- */
     const dayRows = plan.map((day) => {
-      const chips = MEALS.map((m) => (
+      const chips = r.valoresDia ? chipDia(day) : MEALS.map((m) => (
         '<span class="chip' + (day.meals.includes(m.key) ? ' on' : '') + '">' + m.label + '</span>'
       )).join('');
-      const none = day.meals.length === 0
+      const none = !r.valoresDia && day.meals.length === 0
         ? '<span class="chip none">' + (day.isWeekend ? 'fim de semana' : 'sem refeições') + '</span>'
         : '';
       return (
@@ -1752,7 +1803,7 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
 
     const refeicoesHtml =
       '<div class="det-block">' +
-        '<h4>Refeições por dia</h4>' +
+        '<h4>' + (r.valoresDia ? 'Dias' : 'Refeições por dia') + '</h4>' +
         (dayRows ? '<div class="breakdown">' + dayRows + '</div>' : '<div class="empty">Sem dias a apresentar.</div>') +
       '</div>';
 
@@ -1761,17 +1812,24 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
     const valoresHtml =
       '<div class="det-block">' +
         '<h4>Valores</h4>' +
-        detRow('Valor base (Ajudante)', '<span class="money">' + eur.format(totals.totalBase) + '</span>') +
+        detRow('Valor base (Ajudante)' + (r.valoresDia ? ' · ' + diasVezes(totals.dias, r.valoresDia.ajudante) : ''),
+          '<span class="money">' + eur.format(totals.totalBase) + '</span>') +
         (r.tipo === 'oficial'
-          ? detRow('Adicional Oficial (referência)', '<span class="money" style="color:var(--copper)">+ ' + eur.format(totals.totalDelta) + '</span>')
+          ? detRow('Adicional Oficial (referência)' + (r.valoresDia ? ' · ' + diasVezes(totals.dias, r.valoresDia.oficial - r.valoresDia.ajudante) : ''),
+              '<span class="money" style="color:var(--copper)">+ ' + eur.format(totals.totalDelta) + '</span>')
           : '') +
-        detRow('Arredondamento (' + arr.original + '€ → ' + arr.arredondado + '€)', '<span class="money">' + diffSign + arr.diff + '€</span>') +
+        (arr
+          ? detRow('Arredondamento (' + arr.original + '€ → ' + arr.arredondado + '€)', '<span class="money">' + (arr.diff > 0 ? '+' : '') + arr.diff + '€</span>')
+          : '') +
         (ajusteDet !== 0
           ? detRow('Ajuste manual', '<span class="money">' + (ajusteDet > 0 ? '+ ' : '- ') + eur.format(Math.abs(ajusteDet)) + '</span>')
           : '') +
         detRow('Valor entregue (adiantado)', '<span class="money">' + eur.format(r.totalOriginal) + '</span>') +
         detRow(labelDiferenca, '<span class="money' + (diferenca < 0 ? ' devolver' : '') + '">' + eur.format(Math.abs(diferenca)) + '</span>') +
         detRow('Valor final', '<span class="money">' + eur.format(totalGeralAjustadoDet) + '</span>', 'total') +
+        detRow('Faturas', Object.values(r.faturas || {}).map((v) => '<span class="money">' + eur.format(v) + '</span>').join(' + ') || '—') +
+        detRow('Total faturas', '<span class="money">' + eur.format(totalFaturas(r)) + '</span>') +
+        detRow('Sobra', temConta(r) ? '<span class="money">' + eur.format(sobraDoRegisto(r, store.state.values)) + '</span>' : '— (sem faturas)') +
       '</div>';
 
     /* --- Entrega / conclusão --- */
@@ -1885,21 +1943,14 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
 
       const role = e.target.dataset.role;
 
-      if (role === 'saidaData' || role === 'saidaHora' || role === 'regressoEfetivoData' || role === 'regressoEfetivoHora' || role === 'incFimSemana') {
+      // novaFatura: re-renderizar aqui apagava o valor antes do clique em «Adicionar».
+      if (role === 'saidaData' || role === 'regressoEfetivoData' || role === 'incFimSemana' || role === 'novaFatura') {
         return;
       }
 
       if (role === 'entreguePorSelectPendente') registo.entreguePor = e.target.value;
       else if (role === 'dataEntregaDinheiroPendente') registo.dataEntregaDinheiro = e.target.value;
       else if (role === 'recebidoPorPendente') registo.recebidoPor = e.target.value;
-      else if (role === 'ajustePendente') {
-        const v = clampAjuste(parseFloat(e.target.value));
-        registo.ajuste = v;
-        e.target.value = v;
-        store.save();
-        renderPendentes();
-        return;
-      }
       else if (role === 'observacoes') registo.observacoes = e.target.value;
       else if (role === 'faturaEntregue') registo.faturaEntregue = e.target.checked;
       else if (role === 'faturaEntregueA') registo.faturaEntregueA = e.target.value;
@@ -1908,6 +1959,29 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       store.save();
       if (registo.status === 'pendente') renderPendentes();
       else renderRegistos();
+    });
+
+    // Faturas: lista densa de valores (cêntimos, > 0); o Firebase pode devolvê-la como objeto.
+    function adicionarFatura(rec) {
+      const registo = store.findRegisto(rec.dataset.rid);
+      const input = rec.querySelector('[data-role="novaFatura"]');
+      if (!registo || !input) return;
+      const valor = lerEuros(input.value);
+      if (valor === null) {
+        alert('Valor da fatura inválido. Escreva um valor maior que zero, por exemplo 12,50.');
+        input.focus();
+        return;
+      }
+      registo.faturas = Object.values(registo.faturas || {}).concat(valor);
+      input.value = ''; // já adicionado: o renderRegistos não o deve repor
+      store.save();
+      renderRegistos();
+    }
+
+    mainContainer.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.target.dataset.role !== 'novaFatura') return;
+      const rec = e.target.closest('.rec[data-rid]');
+      if (rec) { e.preventDefault(); adicionarFatura(rec); }
     });
 
     mainContainer.addEventListener('click', (e) => {
@@ -1926,6 +2000,24 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       }
 
       const rec = e.target.closest('.rec[data-rid]');
+
+      if (rec && e.target.closest('button[data-role="adicionar-fatura"]')) {
+        adicionarFatura(rec);
+        return;
+      }
+
+      const remover = e.target.closest('button[data-role="remover-fatura"]');
+      if (remover && rec) {
+        const registo = store.findRegisto(rec.dataset.rid);
+        if (registo) {
+          const lista = Object.values(registo.faturas || {});
+          lista.splice(Number(remover.dataset.idx), 1);
+          registo.faturas = lista;
+          store.save();
+          renderRegistos();
+        }
+        return;
+      }
 
       const apagar = e.target.closest('button[data-role="apagar-registo"]');
       if (apagar) {
@@ -1949,23 +2041,16 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
         if (!rec) return;
         const registo = store.findRegisto(rec.dataset.rid);
         if (registo) {
+          // Só datas: as viagens antigas mantêm as horas que já tinham guardadas.
           const sData = rec.querySelector('[data-role="saidaData"]');
-          const sHora = rec.querySelector('[data-role="saidaHora"]');
           const rData = rec.querySelector('[data-role="regressoEfetivoData"]');
-          const rHora = rec.querySelector('[data-role="regressoEfetivoHora"]');
           const incFim = rec.querySelector('[data-role="incFimSemana"]');
 
           if (sData) registo.saidaData = sData.value;
-          if (sHora) registo.saidaHora = sHora.value;
           if (rData) registo.regressoEfetivoData = rData.value;
-          if (rHora) registo.regressoEfetivoHora = rHora.value;
           if (incFim) registo.incFimSemana = incFim.checked;
 
-          const dReg = registo.regressoEfetivoData || registo.regressoData;
-          const hReg = registo.regressoEfetivoHora || registo.regressoHora;
-          const planEfetivo = buildTripPlan(registo.saidaData, registo.saidaHora, dReg, hReg, registo.incFimSemana);
-          const totalsEfetivos = computeTotals(planEfetivo, store.state.values, registo.tipo);
-          registo.totalGeral = totalsEfetivos.totalGeral + (Number(registo.ajuste) || 0);
+          registo.totalGeral = valorFinal(registo, store.state.values);
 
           store.save();
           if (registo.status === 'pendente') renderPendentes();
@@ -2051,6 +2136,13 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
         if (!rec) return;
         const registo = store.findRegisto(rec.dataset.rid);
         if (registo) {
+          // Uma fatura escrita mas não adicionada perdia-se aqui, e o cartão concluído já não deixa editar faturas.
+          const novaFatura = rec.querySelector('[data-role="novaFatura"]');
+          if (novaFatura && novaFatura.value.trim()) {
+            alert('Há um valor de fatura escrito que ainda não foi adicionado. Clique em «Adicionar» (ou apague o valor) antes de terminar.');
+            novaFatura.focus();
+            return;
+          }
           const inputEntregueA = rec.querySelector('[data-role="faturaEntregueA"]');
           if (inputEntregueA) {
             registo.faturaEntregueA = inputEntregueA.value;
@@ -2082,7 +2174,8 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
   function wireDefinicoes() {
     $('#btnGuardarValores').addEventListener('click', onGuardarValores);
     $('#btnReporValores').addEventListener('click', () => {
-      store.state.values = clone(DEFAULT_VALUES);
+      // Só os valores por dia: os das refeições continuam a servir as viagens antigas.
+      store.state.values = { ...store.state.values, dia: clone(DEFAULT_VALUES.dia) };
       store.save();
       renderDefinicoes();
       flash('#valoresMsg', 'ok', 'Valores repostos para os predefinidos.');
@@ -2135,14 +2228,13 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
   }
 
   function renderDefinicoes() {
-    const v = store.state.values;
-    $('#valTableBody').innerHTML = MEALS.map((m) => (
+    const dia = valoresDiaAtuais(store.state.values);
+    $('#valTableBody').innerHTML =
       '<tr>' +
-        '<td>' + m.label + '</td>' +
-        '<td><input type="number" min="0" step="0.01" data-tipo="ajudante" data-meal="' + m.key + '" value="' + v.ajudante[m.key] + '"></td>' +
-        '<td><input type="number" min="0" step="0.01" data-tipo="oficial" data-meal="' + m.key + '" value="' + v.oficial[m.key] + '"></td>' +
-      '</tr>'
-    )).join('');
+        '<td>€/dia</td>' +
+        '<td><input type="number" min="0" step="0.01" data-tipo="ajudante" value="' + dia.ajudante + '" aria-label="Ajudante €/dia"></td>' +
+        '<td><input type="number" min="0" step="0.01" data-tipo="oficial" value="' + dia.oficial + '" aria-label="Oficial €/dia"></td>' +
+      '</tr>';
     renderOficiaisList();
     renderFundirNomes();
   }
@@ -2203,15 +2295,14 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
   }
 
   function onGuardarValores() {
-    const next = { ajudante: {}, oficial: {} };
-    let bad = false;
+    const dia = {};
     $$('#valTableBody input[type=number]').forEach((inp) => {
-      const n = parseFloat(inp.value);
-      if (isNaN(n) || n < 0) { bad = true; return; }
-      next[inp.dataset.tipo][inp.dataset.meal] = Math.round(n * 100) / 100;
+      dia[inp.dataset.tipo] = aCentimos(parseFloat(inp.value));
     });
-    if (bad) { flash('#valoresMsg', 'err', 'Há valores inválidos. Use números iguais ou superiores a zero.'); return; }
-    store.state.values = next;
+    const erro = erroValoresDia(dia);
+    if (erro) { flash('#valoresMsg', 'err', erro + ' Nada foi guardado.'); return; }
+    // Só mudam as viagens novas (cada viagem guarda os seus valores); os das refeições ficam para as antigas.
+    store.state.values = { ...store.state.values, dia };
     store.save();
     flash('#valoresMsg', 'ok', 'Valores guardados.');
   }

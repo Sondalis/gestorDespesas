@@ -138,12 +138,11 @@
   }
   textarea { resize: vertical; min-height: 60px; }
   input:focus, select:focus, textarea:focus { outline: 2px solid var(--petrol); outline-offset: 1px; border-color: var(--petrol); }
-  input[type=number] { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  input[type=number], input[inputmode=decimal] { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
   .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); }
   .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--sp-3); }
-  .datetime { display: grid; grid-template-columns: 1.4fr 1fr; gap: var(--sp-2); }
-  @media (max-width: 620px) { .grid-2, .datetime { grid-template-columns: 1fr; } }
+  @media (max-width: 620px) { .grid-2 { grid-template-columns: 1fr; } }
 
   .segmented { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius); overflow: hidden; }
   .segmented button {
@@ -196,8 +195,6 @@
   }
   .chip.on { background: var(--petrol-tint); border-color: #b7d3cf; color: var(--petrol-deep); font-weight: 600; }
   .chip.none { color: var(--ink-faint); font-style: italic; border-style: dashed; }
-  .chip-btn { cursor: pointer; transition: all .15s ease; border: 1px solid var(--line-strong); }
-  .chip-btn:hover { border-color: var(--petrol); }
 
   .totals { display: flex; align-items: center; gap: var(--sp-4); flex-wrap: wrap; margin-bottom: var(--sp-5); background: var(--surface-2); padding: var(--sp-4); border-radius: var(--radius); border: 1px solid var(--line); }
   .total-base { display: flex; flex-direction: column; }
@@ -207,33 +204,6 @@
     background: var(--copper-tint); color: var(--copper); border: 1px solid #e6c3a6;
     border-radius: var(--radius); padding: 6px 12px; font-weight: 700; font-size: 13.5px;
     align-self: center;
-  }
-  .ajuste-cell {
-    display: inline-flex; align-items: center; gap: 6px;
-  }
-  input[type=number].ajuste-input {
-    width: 74px;
-    height: 34.17px;
-    padding: 6px 10px;
-    font-size: 13.5px;
-    line-height: 1.5;
-    box-sizing: border-box;
-    text-align: right;
-    font-family: var(--mono);
-    font-variant-numeric: tabular-nums;
-    color: var(--ink);
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius);
-    -moz-appearance: textfield;
-    margin: 0;
-  }
-  .ajuste-input::-webkit-outer-spin-button,
-  .ajuste-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-  .ajuste-input:focus { outline: 2px solid var(--petrol); outline-offset: -1px; }
-  .ajuste-suffix {
-    font-family: var(--mono); font-variant-numeric: tabular-nums;
-    color: var(--ink-soft); font-size: 13.5px; font-weight: 600;
   }
   .adic-oficial-ref {
     display: inline-block;

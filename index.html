@@ -63,18 +63,12 @@
 
       <div class="grid-2">
         <label class="field">
-          <span>Saída — data e hora</span>
-          <div class="datetime">
-            <input type="date" id="saidaData">
-            <input type="time" id="saidaHora" step="60">
-          </div>
+          <span>Saída — data</span>
+          <input type="date" id="saidaData">
         </label>
         <label class="field">
-          <span>Regresso — data e hora</span>
-          <div class="datetime">
-            <input type="date" id="regressoData">
-            <input type="time" id="regressoHora" step="60">
-          </div>
+          <span>Regresso — data</span>
+          <input type="date" id="regressoData">
         </label>
       </div>
 
@@ -118,7 +112,7 @@
 
       <label class="checkbox-field">
         <input type="checkbox" id="incFimSemana">
-        <span>Incluir fins de semana no cálculo das refeições</span>
+        <span>Incluir fins de semana no cálculo</span>
       </label>
 
       <div style="display:flex; gap:var(--sp-3); flex-wrap:wrap;">
@@ -171,10 +165,11 @@
   <!-- ========== DEFINIÇÕES ========== -->
   <section class="panel" id="panel-definicoes">
     <div class="card">
-      <h2>Valores por refeição</h2>
+      <h2>Valores por dia</h2>
+      <p class="hint">Só se aplicam às viagens novas: cada viagem guarda os valores do dia em que foi registada.</p>
       <table class="val-table">
         <thead>
-          <tr><th>Refeição</th><th>Ajudante</th><th>Oficial</th></tr>
+          <tr><th></th><th>Ajudante</th><th>Oficial</th></tr>
         </thead>
         <tbody id="valTableBody"></tbody>
       </table>
