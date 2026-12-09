@@ -8,10 +8,10 @@ import assert from "node:assert/strict";
 const js = readFileSync(new URL("./app.js", import.meta.url), "utf8");
 const bloco = js.split("// CONTAS-INICIO")[1].split("// CONTAS-FIM")[0];
 const nomes = "buildTripPlan, computeTotals, computeTotalsDia, totaisDoRegisto, valorFinal, valoresDiaAtuais, " +
-  "recalcRegistoTotals, totalFaturas, sobraDoRegisto, temConta, DEFAULT_VALUES";
+  "recalcRegistoTotals, totalFaturas, sobraDoRegisto, temConta, lerEuros, erroValoresDia, DEFAULT_VALUES";
 const {
   buildTripPlan, computeTotals, computeTotalsDia, totaisDoRegisto, valorFinal, valoresDiaAtuais,
-  recalcRegistoTotals, totalFaturas, sobraDoRegisto, temConta, DEFAULT_VALUES,
+  recalcRegistoTotals, totalFaturas, sobraDoRegisto, temConta, lerEuros, erroValoresDia, DEFAULT_VALUES,
 } = new Function(bloco + "\nreturn { " + nomes + " };")();
 const V = { ajudante: 32, oficial: 36 };
 
@@ -87,6 +87,15 @@ test("viagem antiga mantém a regra das refeições publicada (jantar às 23:00,
   assert.deepEqual([t.totalBase, t.totalDelta, t.totalGeral, t.arredondamento.diff], [53, 6, 50, -3]);
 });
 
+// Fronteira do jantar no dia do regresso (RETURN_DINNER_FROM = 23:00), calculada com o app.js de main (911dbcf):
+// 22:59 → dia 2 só pequeno-almoço e almoço: base 36, Δ5, arredonda a 35; 23:00 → já conta o jantar: base 53, Δ6, 50.
+test("viagem antiga: o jantar do regresso conta a partir das 23:00, não antes", () => {
+  const t = (h) => totaisDoRegisto({ ...antiga, regressoHora: h }, DEFAULT_VALUES);
+  const a = t("22:59"), b = t("23:00");
+  assert.deepEqual([a.totalBase, a.totalDelta, a.totalGeral, a.arredondamento.diff], [36, 5, 35, -1]);
+  assert.deepEqual([b.totalBase, b.totalDelta, b.totalGeral, b.arredondamento.diff], [53, 6, 50, -3]);
+});
+
 test("viagem antiga guarda o ajuste que já tinha", () => {
   const r = { ...antiga, ajuste: 2 };
   assert.equal(valorFinal(r, DEFAULT_VALUES), 52);
@@ -127,4 +136,23 @@ test("só há conta de sobra com despesa entregue e pelo menos uma fatura", () =
 test("computeTotals (regra antiga) continua igual", () => {
   const t = computeTotals(buildTripPlan("2026-12-01", "08:00", "2026-12-03", "18:00", false), DEFAULT_VALUES, "ajudante");
   assert.deepEqual([t.totalBase, t.totalGeral], [72, 70]);
+});
+
+test("valor de fatura escrito com vírgula ou ponto; vazio, inválido ou ≤ 0 dá null", () => {
+  assert.equal(lerEuros("12,50"), 12.5);
+  assert.equal(lerEuros(" 12.50 "), 12.5);
+  assert.equal(lerEuros("7"), 7);
+  assert.equal(lerEuros("3,456"), 3.46);
+  for (const mau of ["", "  ", "0", "0,00", "0,004", "-5", "abc", "12,50 €", "1.234,56", "12,5,0", ",5"]) {
+    assert.equal(lerEuros(mau), null, mau);
+  }
+});
+
+test("Definições: valores por dia maiores que zero e oficial ≥ ajudante", () => {
+  assert.equal(erroValoresDia({ ajudante: 32, oficial: 36 }), "");
+  assert.equal(erroValoresDia({ ajudante: 32, oficial: 32 }), "");
+  for (const mau of [{ ajudante: 0, oficial: 36 }, { ajudante: 32, oficial: 0 }, { ajudante: 36, oficial: 32 },
+    { ajudante: NaN, oficial: 36 }, { ajudante: -1, oficial: 36 }]) {
+    assert.notEqual(erroValoresDia(mau), "", JSON.stringify(mau));
+  }
 });

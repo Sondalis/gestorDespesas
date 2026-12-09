@@ -196,6 +196,21 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
     return !!r.faturaEntregue && Object.values(r.faturas || {}).length > 0;
   }
 
+  // Valor em euros escrito à mão («12,50» ou «12.50»), arredondado ao cêntimo; null se inválido ou ≤ 0.
+  function lerEuros(texto) {
+    const t = String(texto || '').trim();
+    if (!/^\d+([.,]\d+)?$/.test(t)) return null;
+    const n = aCentimos(Number(t.replace(',', '.')));
+    return n > 0 ? n : null;
+  }
+
+  // Definições: '' se os valores por dia servem; senão a mensagem a mostrar.
+  function erroValoresDia(dia) {
+    if (!(dia.ajudante > 0 && dia.oficial > 0)) return 'Os valores por dia têm de ser maiores que zero.';
+    if (dia.oficial < dia.ajudante) return 'O valor do Oficial não pode ser menor do que o do Ajudante.';
+    return '';
+  }
+
   function recalcRegistoTotals(registos, values) {
     if (!Array.isArray(registos)) return;
     registos.forEach(r => {
@@ -738,10 +753,10 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
 
       // Recibo assinado pelo trabalhador: mostra sempre o valor de ajudante,
       // mesmo quando o registo é de oficial (o adicional oficial é entregue à parte).
+      // Viagens novas: os dias vão na linha do Valor («3 dias × 32,00 € = 96,00 €»), sem linha a mais.
       const valorTotal = valorFinal(r, store.state.values);
-      const diasRow = r.valoresDia
-        ? '<div class="mini-row"><span>Dias</span><span>' +
-          esc(diasVezes(totaisDoRegisto(r, store.state.values).dias, r.valoresDia.ajudante)) + '</span></div>'
+      const diasConta = r.valoresDia
+        ? '<span class="dias">' + esc(diasVezes(totaisDoRegisto(r, store.state.values).dias, r.valoresDia.ajudante)) + ' = </span>'
         : '';
 
       return (
@@ -753,12 +768,11 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
           '<div class="mini-rows">' +
             '<div class="mini-row"><span>Ida</span><span>' + esc(dataIda) + '</span></div>' +
             '<div class="mini-row"><span>Volta</span><span>' + esc(dataVolta) + '</span></div>' +
-            diasRow +
             '<div class="mini-row"><span>Recebimento</span><span>' + esc(dataRecebimento) + '</span></div>' +
             '<div class="mini-row"><span>Entregue por</span><span>' + esc(entreguePor) + '</span></div>' +
             '<div class="mini-row"><span>Elaborado por</span><span>' + esc(r.elaboradoPor || '—') + '</span></div>' +
           '</div>' +
-          '<div class="mini-valor"><span>Valor</span><span class="v">' + esc(eur.format(valorTotal)) + '</span></div>' +
+          '<div class="mini-valor"><span>Valor</span><span class="v">' + diasConta + esc(eur.format(valorTotal)) + '</span></div>' +
           '<div class="mini-obs">' +
             '<div class="mini-obs-label">Observações</div>' +
             '<div class="mini-obs-txt">' + esc(r.observacoes || '') + '</div>' +
@@ -786,18 +800,18 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       '  .mini { border: 1px solid #17211f; border-radius: 3px; padding: 3mm 3.5mm; display: flex; flex-direction: column; page-break-inside: avoid; overflow: hidden; }' +
       '  .mini-head { display: flex; justify-content: space-between; align-items: baseline; gap: 2mm; border-bottom: 1px solid #0f4c4a; padding-bottom: 1.5mm; }' +
       '  .mini-nome { font-size: 10px; font-weight: 700; line-height: 1.2; color: #0a3634; }' +
-      '  .mini-obra { font-size: 8px; color: #4a5854; margin-top: 1mm; }' +
+      '  .mini-obra { font-size: 8px; color: #4a5854; margin-top: 1mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }' +
       '  .mini-rows { margin-top: 1.5mm; }' +
-      '  .mini-row { display: flex; justify-content: space-between; font-size: 8.5px; padding: 0.6mm 0; border-bottom: 1px dotted #c3cabf; }' +
+      '  .mini-row { display: flex; justify-content: space-between; font-size: 8.5px; line-height: 1.2; padding: 0.35mm 0; border-bottom: 1px dotted #c3cabf; }' +
       '  .mini-row span:first-child { color: #4a5854; }' +
       '  .mini-row span:last-child { font-weight: 600; }' +
       '  .mini-valor { margin-top: 1.5mm; display: flex; justify-content: space-between; align-items: center; background: #e3edeb; padding: 1.2mm 2mm; border-radius: 2px; }' +
       '  .mini-valor span:first-child { font-size: 8px; text-transform: uppercase; letter-spacing: .06em; color: #0a3634; font-weight: 700; }' +
       '  .mini-valor .v { font-family: "Consolas", monospace; font-size: 12px; font-weight: 700; color: #0a3634; }' +
-      '  .mini-obs { margin-top: 1.5mm; flex: 1 1 auto; min-height: 9mm; overflow: hidden; }' +
+      '  .mini-obs { margin-top: 1.5mm; flex: 1 1 auto; min-height: 6mm; overflow: hidden; }' +
       '  .mini-obs-label { font-size: 7px; text-transform: uppercase; letter-spacing: .08em; color: #8a958f; }' +
       '  .mini-obs-txt { font-size: 8px; color: #17211f; white-space: pre-wrap; line-height: 1.25; }' +
-      '  .mini-sig { margin-top: 6mm; padding-top: 1mm; border-top: 1px solid #17211f; font-size: 7.5px; color: #8a958f; text-align: center; }' +
+      '  .mini-sig { flex-shrink: 0; margin-top: 5mm; padding-top: 1mm; border-top: 1px solid #17211f; font-size: 7.5px; color: #8a958f; text-align: center; }' +
       '  @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }' +
       '</style></head><body>' +
       paginas.join('') +
@@ -1336,6 +1350,12 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
         .map(el => el.dataset.user)
     );
 
+    // Valor de fatura escrito e ainda não adicionado: sobrevive ao re-render (senão perdia-se em silêncio
+    // e o «Terminar Processo» deixava de o apanhar).
+    const faturasPorAdicionar = Array.from(document.querySelectorAll('.rec[data-rid] [data-role="novaFatura"]'))
+      .filter((inp) => inp.value.trim())
+      .map((inp) => [inp.closest('.rec[data-rid]').dataset.rid, inp.value]);
+
     if(ui.fecharGrupoNome) {
       abertos.delete(ui.fecharGrupoNome.toUpperCase());
       ui.fecharGrupoNome = null;
@@ -1368,6 +1388,11 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
         renderGroupedList(naoAtivos, abertos);
     } else {
       $('#registosNaoAtivos').innerHTML = '';
+    }
+
+    for (const [rid, valor] of faturasPorAdicionar) {
+      const inp = document.querySelector('.rec[data-rid="' + rid + '"] [data-role="novaFatura"]');
+      if (inp) inp.value = valor;
     }
 
     wireRegistos();
@@ -1669,7 +1694,7 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
                     '<button type="button" class="btn ghost small" data-role="remover-fatura" data-idx="' + i + '">Remover</button></div>'
                   )).join('') +
                   '<div style="display:flex; gap:var(--sp-2);">' +
-                    '<input type="number" min="0.01" step="0.01" data-role="novaFatura" placeholder="Valor da fatura (€)">' +
+                    '<input type="text" inputmode="decimal" autocomplete="off" data-role="novaFatura" placeholder="Valor da fatura (€), ex.: 12,50">' +
                     '<button type="button" class="btn accent small" data-role="adicionar-fatura">Adicionar</button>' +
                   '</div>' +
                   '<div class="adjust-row"><span>Total faturas:</span><span class="money">' + eur.format(totalFaturas(r)) + '</span></div>' +
@@ -1941,13 +1966,14 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
       const registo = store.findRegisto(rec.dataset.rid);
       const input = rec.querySelector('[data-role="novaFatura"]');
       if (!registo || !input) return;
-      const valor = Math.round(parseFloat(input.value) * 100) / 100;
-      if (!(valor > 0)) {
-        alert('Escreva o valor da fatura (maior que zero).');
+      const valor = lerEuros(input.value);
+      if (valor === null) {
+        alert('Valor da fatura inválido. Escreva um valor maior que zero, por exemplo 12,50.');
         input.focus();
         return;
       }
       registo.faturas = Object.values(registo.faturas || {}).concat(valor);
+      input.value = ''; // já adicionado: o renderRegistos não o deve repor
       store.save();
       renderRegistos();
     }
@@ -2270,13 +2296,11 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
 
   function onGuardarValores() {
     const dia = {};
-    let bad = false;
     $$('#valTableBody input[type=number]').forEach((inp) => {
-      const n = parseFloat(inp.value);
-      if (isNaN(n) || n < 0) { bad = true; return; }
-      dia[inp.dataset.tipo] = Math.round(n * 100) / 100;
+      dia[inp.dataset.tipo] = aCentimos(parseFloat(inp.value));
     });
-    if (bad) { flash('#valoresMsg', 'err', 'Há valores inválidos. Use números iguais ou superiores a zero.'); return; }
+    const erro = erroValoresDia(dia);
+    if (erro) { flash('#valoresMsg', 'err', erro + ' Nada foi guardado.'); return; }
     // Só mudam as viagens novas (cada viagem guarda os seus valores); os das refeições ficam para as antigas.
     store.state.values = { ...store.state.values, dia };
     store.save();

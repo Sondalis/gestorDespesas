@@ -138,7 +138,7 @@
   }
   textarea { resize: vertical; min-height: 60px; }
   input:focus, select:focus, textarea:focus { outline: 2px solid var(--petrol); outline-offset: 1px; border-color: var(--petrol); }
-  input[type=number] { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  input[type=number], input[inputmode=decimal] { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
   .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); }
   .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--sp-3); }
