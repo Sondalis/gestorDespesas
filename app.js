@@ -3,8 +3,6 @@
 const STORAGE_KEY = 'sondalis_diarias_v1';
 
 (function () {
-  const RETENTION_DAYS = 60;
-
   // CONTAS-INICIO
   // Só funções puras até CONTAS-FIM (sem DOM nem Firebase): o teste-contas.mjs lê e executa este bloco.
   const MEALS = [
@@ -233,25 +231,14 @@ const STORAGE_KEY = 'sondalis_diarias_v1';
   // CONTAS-FIM
   window.recalcRegistoTotals = recalcRegistoTotals;
 
-  function expurgarRegistosExpirados(registos) {
-    if (!registos || !Array.isArray(registos)) return [];
-    const hoje = todayISO();
-    return registos.filter(r => {
-      const dataChegada = r.regressoEfetivoData || r.regressoData;
-      if (!dataChegada) return true;
-      const dias = calendarDaysInclusive(dataChegada, hoje) - 1;
-      return dias <= RETENTION_DAYS;
-    });
-  }
-
+  // Os registos já não se apagam aos 60 dias: ficam para a contabilidade e para a passagem ao painel.
   const store = {
     state: null,
     load() {
       let raw = null;
       try { raw = JSON.parse(localStorage.getItem(STORAGE_KEY)); } catch (e) { raw = null; }
 
-      let registosCarregados = (raw && raw.registos) || [];
-      registosCarregados = expurgarRegistosExpirados(registosCarregados);
+      const registosCarregados = (raw && raw.registos) || [];
 
       this.state = {
         values: (raw && raw.values) || clone(DEFAULT_VALUES),
@@ -2441,23 +2428,6 @@ async function safeInitSync() {
   onValue(stateRef, (snapshot) => {
     const rawData = snapshot.val();
     const data = sanitizeState(rawData);
-
-    const hoje = new Date().toISOString().slice(0, 10);
-    if (data.registos && Array.isArray(data.registos)) {
-      const tamInicial = data.registos.length;
-      data.registos = data.registos.filter(r => {
-        const dataChegada = r.regressoEfetivoData || r.regressoData;
-        if (!dataChegada) return true;
-        const [sy, sm, sd] = dataChegada.split('-').map(Number);
-        const [ey, em, ed] = hoje.split('-').map(Number);
-        const dias = Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000);
-        return dias <= 60;
-      });
-
-      if (data.registos.length < tamInicial) {
-        set(stateRef, data).catch(e => console.error("Erro ao expurgar no Firebase:", e));
-      }
-    }
 
     if (typeof window.recalcRegistoTotals === 'function') {
       window.recalcRegistoTotals(data.registos, data.values);
